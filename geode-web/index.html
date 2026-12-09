@@ -24252,7 +24252,7 @@
     // sprites (e.g. 105 missing from GJ_GameSheet04). The game then crashes
     // on the main menu. So each pack sheet is extended with the sprites it is
     // missing, copied from the game's own sheet. Done once per pack and kept.
-    const MERGE_KEY = (id) => id + ":merged-v2";
+    const MERGE_KEY = (id) => id + ":merged-v3";
     function parsePlist(text) {
       const doc = new DOMParser().parseFromString(text, "application/xml");
       const conv = (node) => {
@@ -24367,12 +24367,16 @@
     async function packFilesFixed(d, pack) {
       const cached = await idbGet(d, "files", MERGE_KEY(pack.id));
       let files = (await idbGet(d, "files", pack.id)) || [];
-      const withFixes = (fixed) => {
+      const withFixes = (fixed, dropped = []) => {
         const over = new Map(fixed.map((f) => [f.path, f])),
-          have = new Set(files.map((f) => f.path));
-        return files.map((f) => over.get(f.path) || f).concat(fixed.filter((f) => !have.has(f.path)));
+          have = new Set(files.map((f) => f.path)),
+          drop = new Set(dropped);
+        return files
+          .filter((f) => !drop.has(f.path))
+          .map((f) => over.get(f.path) || f)
+          .concat(fixed.filter((f) => !have.has(f.path)));
       };
-      if (cached && cached.done) return withFixes(cached.files);
+      if (cached && cached.done) return withFixes(cached.files, cached.dropped || []);
       const byPath = new Map(files.map((f) => [f.path.toLowerCase(), f])),
         fixed = [];
       for (const f of files) {
@@ -24413,10 +24417,37 @@
           mod.log.info("Made a UHD copy of " + pack.name + "'s " + f.path);
         } catch (e) {}
       }
+      // Sprite sheet images without their .plist: the pack relies on the
+      // layout of an older GD version. If the sheet's size differs from the
+      // game's, the sprites would be cut from the wrong places (e.g. weird
+      // portals), so the game's own sheet is kept instead.
+      const dropped = [];
+      for (const f of files) {
+        if (!/\.png$/i.test(f.path)) continue;
+        const plistPath = f.path.replace(/\.png$/i, ".plist");
+        if (byPath.has(plistPath.toLowerCase())) continue;
+        let gamePlist;
+        try {
+          gamePlist = parsePlist(new TextDecoder().decode(Module.FS.readFile("/Resources/" + plistPath)));
+        } catch (e) {
+          continue; // not a sprite sheet
+        }
+        try {
+          const sizeNode = get(get(gamePlist, "metadata"), "size"),
+            [gw, gh] = sizeNode ? nums(sizeNode.v) : [0, 0],
+            img = await createImageBitmap(f.blob),
+            same = img.width === gw && img.height === gh;
+          img.close && img.close();
+          if (!same) {
+            dropped.push(f.path);
+            mod.log.info("Skipped " + pack.name + "'s " + f.path + " (made for another GD version's sheet layout)");
+          }
+        } catch (e) {}
+      }
       try {
-        await idbPut(d, "files", MERGE_KEY(pack.id), { done: true, files: fixed });
+        await idbPut(d, "files", MERGE_KEY(pack.id), { done: true, files: fixed, dropped });
       } catch (e) {}
-      return withFixes(fixed);
+      return withFixes(fixed, dropped);
     }
 
     // ------------------------------- Geode's and Globed's own sprites
