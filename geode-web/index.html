@@ -4727,7 +4727,17 @@
             "      Module.gdLastFrameEnd = performance.now();\n" +
             "      return;\n" +
             "    }\n" +
-            "    if (document.hidden) {\n      await new Promise(function(res) {\n        setTimeout(res, 50);\n      });\n    } else if (Module.gdForceFast) {",
+            "    if (!document.hidden) Module.gdHiddenFrames = 0;\n" +
+            "    if (document.hidden && (Module.gdHiddenFrames = (Module.gdHiddenFrames || 0) + 1) > 2) {\n" +
+            "      if (window.__gdFreezeClock) window.__gdFreezeClock();\n" +
+            "      await new Promise(function(res) {\n" +
+            "        var t = 0;\n" +
+            "        function go() { if (!document.hidden) { document.removeEventListener('visibilitychange', go); clearInterval(t); res(); } }\n" +
+            "        document.addEventListener('visibilitychange', go);\n" +
+            "        t = setInterval(go, 1000);\n" +
+            "      });\n" +
+            "      Module.gdHiddenFrames = 0;\n" +
+            "    } else if (document.hidden) {\n      await new Promise(function(res) {\n        setTimeout(res, 50);\n      });\n    } else if (Module.gdForceFast) {",
         },
         {
           name: "FPS cap frame end",
@@ -25930,6 +25940,25 @@
         hiddenSince = null,
         hiddenDateSince = null;
       window.__gdAutoPauseEnabled = false;
+      // Stops the game clock (called by the frame loop once it stops running
+      // frames in a hidden tab); the time away is skipped when it's shown.
+      window.__gdFreezeClock = function () {
+        if (window.__gdAutoPauseEnabled && document.hidden && hiddenSince === null) {
+          hiddenSince = realPerformanceNow();
+          hiddenDateSince = realDateNow();
+        }
+        // The last frames may have restarted the sound: pause it (again).
+        if (window.__gdAutoPauseEnabled && document.hidden) {
+          for (const audioContext of window.__gdAudioCtxs) {
+            try {
+              if (audioContext.state === "running") {
+                if (!pausedAudioContexts.includes(audioContext)) pausedAudioContexts.push(audioContext);
+                audioContext.suspend().catch(function () {});
+              }
+            } catch (suspendError) {}
+          }
+        }
+      };
       // Converts an event.timeStamp to the game's (pause-adjusted) clock.
       window.__gdEventTime = function (eventTimeStamp) {
         return eventTimeStamp - (realPerformanceNow() - performance.now());
@@ -26001,9 +26030,7 @@
         }
         try {
           if (document.hidden) {
-            if (hiddenSince === null) {
-              hiddenSince = realPerformanceNow();
-              hiddenDateSince = realDateNow();
+            if (!pausedAudioContexts.length) {
               for (const audioContext of window.__gdAudioCtxs) {
                 try {
                   if (audioContext.state === "running") {
@@ -26013,10 +26040,12 @@
                 } catch (suspendError) {}
               }
             }
-          } else if (hiddenSince !== null) {
-            pausedTotal += Math.max(0, realPerformanceNow() - hiddenSince);
-            hiddenSince = null;
-            hiddenDateSince = null;
+          } else {
+            if (hiddenSince !== null) {
+              pausedTotal += Math.max(0, realPerformanceNow() - hiddenSince);
+              hiddenSince = null;
+              hiddenDateSince = null;
+            }
             for (const audioContext of pausedAudioContexts.splice(0)) {
               try {
                 if (audioContext.state === "suspended") {
