@@ -26257,6 +26257,15 @@
           return false;
         }
       }
+      // How long to wait for an online request before giving up.
+      window.__n2abRequestTimeout = function (url) {
+        try {
+          const u = new URL(String(url), location.href);
+          const path = u.pathname.toLowerCase();
+          if (/b-cdn\.net|ngfiles\.com|newgrounds\.com|songfilehub/.test(u.hostname + path)) return 120000;
+        } catch (e) {}
+        return 20000;
+      };
       window.fetch = async function (resource, options) {
         const requestUrl = resource instanceof Request ? resource.url : resource,
           gameProxyRequest = isGameProxyRequest(resource);
@@ -26290,7 +26299,7 @@
                 timeoutController.abort(
                   new DOMException("Proxy timed out", "TimeoutError"),
                 ),
-              accountPostRequest ? 60000 : gameProxyRequest ? 8000 : 30000,
+              accountPostRequest ? 60000 : gameProxyRequest ? window.__n2abRequestTimeout(urls[attempt]) : 30000,
             );
           try {
             const candidateRequest = new Request(urls[attempt], request.clone()),
@@ -26416,7 +26425,7 @@
               xhr.timeout = this._accountPostRequest
                 ? 60000
                 : this._gameProxyRequest
-                  ? 8000
+                  ? window.__n2abRequestTimeout(this._urls[0])
                   : savedSettings.timeout || 30000;
             }
             const finish = (outcome) => {
